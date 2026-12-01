@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quiz Arena – Editor</title>
+<style>
+  /* ---------- Colors and basics ---------- */
+  :root {
+    --bg: #14213d;        /* deep navy */
+    --panel: #1d2e52;
+    --line: #34497a;
+    --text: #f4f6fb;
+    --muted: #a9b6d3;
+    --accent: #ffc233;    /* gold */
+    --good: #3ddc97;
+    --bad: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+  }
+  h1, h2 { margin: 0 0 12px; }
+  header { padding: 20px; border-bottom: 3px solid var(--accent); }
+  header p { margin: 0; color: var(--muted); }
+
+  /* Two columns: quiz list on the left, editor on the right */
+  main { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 20px; padding: 20px; max-width: 1000px; margin: 0 auto; }
+  @media (max-width: 700px) { main { grid-template-columns: minmax(0, 1fr); } }
+
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; overflow-wrap: anywhere; }
+
+  /* ---------- Form controls ---------- */
+  input[type="text"] {
+    width: 100%; padding: 8px 10px; margin-bottom: 8px;
+    background: var(--bg); color: var(--text);
+    border: 1px solid var(--line); border-radius: 6px; font-size: 1rem;
+  }
+  button {
+    padding: 8px 12px; border: 0; border-radius: 6px; cursor: pointer;
+    font-size: 0.95rem; font-weight: 600; background: var(--accent); color: #14213d;
+  }
+  button.secondary { background: transparent; color: var(--text); border: 1px solid var(--line); }
+  button.danger { background: transparent; color: var(--bad); border: 1px solid var(--bad); }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+  /* ---------- Quiz list ---------- */
+  .quiz-item {
+    display: block; width: 100%; text-align: left; margin-bottom: 6px;
+    background: transparent; color: var(--text); border: 1px solid var(--line);
+  }
+  .quiz-item.active { background: var(--accent); color: #14213d; border-color: var(--accent); }
+
+  /* ---------- Questions ---------- */
+  .question { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+  .question h3 { margin: 0 0 6px; font-size: 1.05rem; }
+  .answers { margin: 0 0 10px; padding-left: 20px; color: var(--muted); }
+  .answers .correct { color: var(--good); font-weight: 700; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+
+  /* ---------- Question form ---------- */
+  .answer-row { display: flex; align-items: center; gap: 8px; }
+  .answer-row input[type="radio"] { width: 20px; height: 20px; margin-bottom: 8px; accent-color: var(--accent); }
+  .hint { color: var(--muted); font-size: 0.9rem; margin: 0 0 8px; }
+  .error { color: var(--bad); min-height: 1.4em; margin: 0 0 8px; }
+  .empty { color: var(--muted); }
+
+  /* ---------- Play mode ---------- */
+  .play-top { display: flex; justify-content: space-between; margin-bottom: 10px; color: var(--muted); }
+  .timer-track { height: 14px; background: var(--bg); border-radius: 7px; overflow: hidden; margin-bottom: 6px; }
+  .timer-fill { height: 100%; width: 100%; background: var(--good); }
+  .timer-fill.low { background: var(--bad); }
+  #timerText { font-weight: 700; margin: 0 0 16px; }
+  .play-question { font-size: 1.3rem; margin: 0 0 16px; }
+  .pick {
+    display: block; width: 100%; text-align: left; margin-bottom: 8px; padding: 12px;
+    background: var(--bg); color: var(--text); border: 2px solid var(--line);
+  }
+  .pick:disabled { cursor: default; }
+  .pick.right { border-color: var(--good); background: #1c4a3c; }
+  .pick.wrong { border-color: var(--bad); background: #5a2a35; }
+  .feedback { font-weight: 700; margin: 12px 0; }
+  .turn { font-size: 1.1rem; font-weight: 700; color: var(--accent); margin: 0 0 12px; }
+  .score-board { display: flex; gap: 16px; }
+  .lifelines { display: flex; gap: 8px; margin-bottom: 12px; }
+  .pick.gone { opacity: 0.25; text-decoration: line-through; }
+  .big-score { font-size: 2.5rem; font-weight: 800; color: var(--accent); margin: 8px 0; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Quiz Arena</h1>
+  <p>Editor: build your quizzes</p>
+</header>
+
+<main>
+  <!-- LEFT: list of quizzes -->
+  <section class="panel">
+    <h2>Your quizzes</h2>
+    <div id="quizList"></div>
+    <input type="text" id="newQuizName" placeholder="New quiz name">
+    <button id="createQuizBtn">Create quiz</button>
+  </section>
+
+  <!-- RIGHT: the selected quiz -->
+  <section class="panel" id="editor"></section>
+</main>
+
+<script>
+  // ============================================================
+  // 1. DATA
+  // All quizzes live in one array called "quizzes".
+  // A quiz looks like:
+  //   { id: 123, name: "Soccer", questions: [
+  //       { id: 456, text: "...", answers: ["a","b","c","d"], correct: 0 }
+  //   ] }
+  // "correct" is the position (0–3) of the right answer.
+  // ============================================================
+  const STORAGE_KEY = "quizArenaData";
+
+  let quizzes = loadQuizzes();     // all quizzes
+  let selectedQuizId = null;       // which quiz is open
+  let editingQuestionId = null;    // which question is being edited (null = adding a new one)
+  let pendingReload = false;       // another tab changed the data while a game was running
+  let drafts = {};                 // half-typed form text, so a redraw doesn't erase it
+
+  // ============================================================
+  // 2. SAVE AND LOAD (localStorage)
+  // localStorage only stores text, so we convert with JSON.
+  // ============================================================
+  // Checks saved data and throws away anything broken, so a bad save can't crash the page
+  function cleanQuizzes(data) {
+    if (!Array.isArray(data)) return [];
+    return data
+      .filter(q => q && typeof q.name === "string" && Array.isArray(q.questions))
+      .map((q, i) => ({
+        id: typeof q.id === "number" ? q.id : Date.now() + i,
+        name: q.name,
+        questions: q.questions
+          .filter(x => x && typeof x.text === "string" && Array.isArray(x.answers) &&
+                       x.answers.length === 4 && x.answers.every(a => typeof a === "string") &&
+                       Number.isInteger(x.correct) && x.correct >= 0 && x.correct <= 3)
+          .map((x, j) => ({
+            id: typeof x.id === "number" ? x.id : Date.now() + 1000 + j,
+            text: x.text, answers: x.answers, correct: x.correct
+          }))
+      }));
+  }
+
+  function loadQuizzes() {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      return saved ? cleanQuizzes(JSON.parse(saved)) : [];
+    } catch (error) {
+      return [];  // if anything goes wrong, start empty
+    }
+  }
+
+  function saveQuizzes() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(quizzes));
+    } catch (error) {
+      alert("Could not save. Your browser may block storage.");
+    }
+  }
+
+  // Reloads quizzes from localStorage (used when another tab saved changes)
+  function reloadFromStorage() {
+    quizzes = loadQuizzes();
+    pendingReload = false;
+    const quiz = getSelectedQuiz();
+    if (!quiz) selectedQuizId = null;
+    if (!quiz || !quiz.questions.some(q => q.id === editingQuestionId)) editingQuestionId = null;
+  }
+
+  // ============================================================
+  // 3. SMALL HELPERS
+  // ============================================================
+  function getSelectedQuiz() {
+    return quizzes.find(q => q.id === selectedQuizId);
+  }
+
+  // Makes text safe to put inside HTML (stops "<" from breaking the page)
+  function safe(text) {
+    const div = document.createElement("div");
+    div.textContent = text;
+    return div.innerHTML;
+  }
+
+  // Drafts: the form text is remembered while you type
+  function draftKey() {
+    return editingQuestionId || "new";   // one draft for "new question", one per edited question
+  }
+
+  function saveDraft() {
+    const checked = document.querySelector('input[name="correct"]:checked');
+    drafts[draftKey()] = {
+      text: document.getElementById("qText").value,
+      answers: [0, 1, 2, 3].map(i => document.getElementById("answer" + i).value),
+      correct: checked ? Number(checked.value) : null
+    };
+  }
+
+  // Moves keyboard focus to an element in the editor panel (used after each redraw)
+  function focusFirst(selector) {
+    const element = document.querySelector("#editor " + selector);
+    if (element) element.focus();
+  }
+
+  // Asks before leaving a game that is in progress
+  function confirmLeaveGame() {
+    if (play && !play.setup && !play.finished) {
+      return confirm("Leave this game? Your progress will be lost.");
+    }
+    return true;
+  }
+
+  // ============================================================
+  // 4. QUIZ ACTIONS
+  // ============================================================
+  function createQuiz() {
+    const input = document.getElementById("newQuizName");
+    const name = input.value.trim();
+    if (!name) { input.focus(); return; }
+    if (!confirmLeaveGame()) return;
+
+    const quiz = { id: Date.now(), name: name, questions: [] };
+    endPlay();
+    drafts = {};
+    quizzes.push(quiz);
+    selectedQuizId = quiz.id;
+    editingQuestionId = null;
+    input.value = "";
+    saveQuizzes();
+    render();
+  }
+
+  function selectQuiz(id) {
+    if (!confirmLeaveGame()) return;
+    endPlay();
+    drafts = {};
+    selectedQuizId = id;
+    editingQuestionId = null;
+    render();
+  }
+
+  function renameQuiz() {
+    const quiz = getSelectedQuiz();
+    const name = prompt("New name for this quiz:", quiz.name);
+    if (name && name.trim()) {
+      quiz.name = name.trim();
+      saveQuizzes();
+      render();
+    }
+  }
+
+  function deleteQuiz() {
+    const quiz = getSelectedQuiz();
+    if (!confirm("Delete the quiz “" + quiz.name + "” and all its questions?")) return;
+    quizzes = quizzes.filter(q => q.id !== quiz.id);
+    selectedQuizId = null;
+    editingQuestionId = null;
+    drafts = {};
+    saveQuizzes();
+    render();
+  }
+
+  // ============================================================
+  // 5. QUESTION ACTIONS
+  // ============================================================
+  function saveQuestion() {
+    const quiz = getSelectedQuiz();
+    const text = document.getElementById("qText").value.trim();
+    const answers = [0, 1, 2, 3].map(i => document.getElementById("answer" + i).value.trim());
+    const checked = document.querySelector('input[name="correct"]:checked');
+    const errorBox = document.getElementById("formError");
+
+    // Check the form is filled in
+    if (!text) { errorBox.textContent = "Write the question."; return; }
+    if (answers.some(a => !a)) { errorBox.textContent = "Fill in all 4 answers."; return; }
+    if (!checked) { errorBox.textContent = "Mark which answer is correct."; return; }
+
+    const correct = Number(checked.value);
+
+    if (editingQuestionId) {
+      // Editing: update the existing question
+      const question = quiz.questions.find(q => q.id === editingQuestionId);
+      question.text = text;
+      question.answers = answers;
+      question.correct = correct;
+    } else {
+      // Adding: make a new question
+      quiz.questions.push({ id: Date.now(), text: text, answers: answers, correct: correct });
+    }
+
+    delete drafts[draftKey()];
+    editingQuestionId = null;
+    saveQuizzes();
+    render();
+  }
+
+  function editQuestion(id) {
+    editingQuestionId = id;
+    render();
+    document.getElementById("qText").focus();
+  }
+
+  function cancelEdit() {
+    delete drafts[draftKey()];
+    editingQuestionId = null;
+    render();
+  }
+
+  function deleteQuestion(id) {
+    if (!confirm("Delete this question?")) return;
+    const quiz = getSelectedQuiz();
+    quiz.questions = quiz.questions.filter(q => q.id !== id);
+    delete drafts[id];
+    if (editingQuestionId === id) editingQuestionId = null;
+    saveQuizzes();
+    render();
+  }
+
+  // ============================================================
+  // 6. DRAWING THE PAGE
+  // render() rebuilds the screen from the data above.
+  // ============================================================
+  function render() {
+    renderQuizList();
+    renderEditor();
+  }
+
+  function renderQuizList() {
+    const list = document.getElementById("quizList");
+    if (quizzes.length === 0) {
+      list.innerHTML = '<p class="empty">No quizzes yet. Create your first one below.</p>';
+      return;
+    }
+    list.innerHTML = quizzes.map(q =>
+      '<button class="quiz-item' + (q.id === selectedQuizId ? " active" : "") + '" data-quiz="' + q.id + '">' +
+        safe(q.name) + " (" + q.questions.length + ")" +
+      "</button>"
+    ).join("");
+  }
+
+  function renderEditor() {
+    const editor = document.getElementById("editor");
+    const quiz = getSelectedQuiz();
+
+    // In play mode we show the game instead of the editor
+    if (play && quiz) { renderPlay(editor, quiz); return; }
+
+    if (!quiz) {
+      editor.innerHTML = '<p class="empty">Pick a quiz on the left, or create a new one.</p>';
+      return;
+    }
+
+    // The question being edited (if any), to fill the form
+    const editing = quiz.questions.find(q => q.id === editingQuestionId);
+    const values = drafts[draftKey()] || editing || { text: "", answers: ["", "", "", ""], correct: null };
+
+    // Existing questions
+    let questionsHtml;
+    if (quiz.questions.length === 0) {
+      questionsHtml = '<p class="empty">This quiz has no questions yet. Add the first one below.</p>';
+    } else {
+      questionsHtml = quiz.questions.map((q, index) =>
+        '<div class="question">' +
+          "<h3>" + (index + 1) + ". " + safe(q.text) + "</h3>" +
+          '<ol class="answers" type="A">' +
+            q.answers.map((a, i) =>
+              '<li class="' + (i === q.correct ? "correct" : "") + '">' + safe(a) + (i === q.correct ? " ✓" : "") + "</li>"
+            ).join("") +
+          "</ol>" +
+          '<div class="row">' +
+            '<button class="secondary" data-edit="' + q.id + '">Edit</button>' +
+            '<button class="danger" data-delete="' + q.id + '">Delete</button>' +
+          "</div>" +
+        "</div>"
+      ).join("");
+    }
+
+    // The form (add or edit)
+    const answerRows = [0, 1, 2, 3].map(i =>
+      '<div class="answer-row">' +
+        '<input type="radio" name="correct" value="' + i + '" id="radio' + i + '"' + (values.correct === i ? " checked" : "") + ' aria-label="Answer ' + (i + 1) + ' is correct">' +
+        '<input type="text" id="answer' + i + '" placeholder="Answer ' + (i + 1) + '" value="' + safe(values.answers[i]).replace(/"/g, "&quot;") + '">' +
+      "</div>"
+    ).join("");
+
+    editor.innerHTML =
+      "<h2>" + safe(quiz.name) + "</h2>" +
+      '<div class="row" style="margin-bottom:16px">' +
+        '<button id="playBtn">Play solo</button>' +
+        '<button id="duoBtn">Play 2 players</button>' +
+        '<button class="secondary" id="renameBtn">Rename quiz</button>' +
+        '<button class="danger" id="deleteQuizBtn">Delete quiz</button>' +
+      "</div>" +
+      questionsHtml +
+      '<div class="question">' +
+        "<h3>" + (editing ? "Edit question" : "Add a question") + "</h3>" +
+        '<input type="text" id="qText" placeholder="Question" value="' + safe(values.text).replace(/"/g, "&quot;") + '">' +
+        '<p class="hint">Type 4 answers and select the circle next to the correct one.</p>' +
+        answerRows +
+        '<p class="error" id="formError"></p>' +
+        '<div class="row">' +
+          '<button id="saveQuestionBtn">' + (editing ? "Save changes" : "Add question") + "</button>" +
+          (editing ? '<button class="secondary" id="cancelBtn">Cancel</button>' : "") +
+        "</div>" +
+      "</div>";
+  }
+
+  // ============================================================
+  // 6b. PLAY MODE
+  // Scoring rules (change these numbers to change the game):
+  //   Correct answer = 100 points + speed bonus up to 50 points
+  //   (the more time left, the bigger the bonus)
+  //   Wrong answer or time out = 0 points
+  // ============================================================
+  const QUESTION_TIME = 20000;   // 20 seconds, in milliseconds
+  const POINTS_CORRECT = 100;
+  const POINTS_SPEED_BONUS = 50;
+
+  let play = null;       // null = not playing. Otherwise holds the game state.
+  let timerId = null;    // the running timer
+
+  // Solo game
+  function startPlay() {
+    if (getSelectedQuiz().questions.length === 0) {
+      alert("Add at least one question first.");
+      return;
+    }
+    beginGame("solo", ["You"]);
+  }
+
+  // Starts a game. names has 1 name (solo) or 2 names (duo).
+  function beginGame(mode, names) {
+    let total = getSelectedQuiz().questions.length;
+    if (mode === "duo" && total % 2 === 1) total--;   // even number so both play equally
+    play = {
+      mode: mode, names: names, setup: false, finished: false,
+      scores: names.map(() => 0),    // one score per player
+      counts: names.map(() => 0),    // one correct-answer count per player
+      lifelines: names.map(() => ({ fifty: false, skip: false })),   // true = already used
+      index: 0, total: total
+    };
+    startQuestion();
+    render();
+  }
+
+  // 2 player: show the nickname screen first
+  function openDuoSetup() {
+    if (getSelectedQuiz().questions.length < 2) {
+      alert("2 player mode needs at least 2 questions.");
+      return;
+    }
+    play = { mode: "duo", setup: true };
+    render();
+  }
+
+  function startDuo() {
+    const n1 = document.getElementById("name1").value.trim() || "Player 1";
+    const n2 = document.getElementById("name2").value.trim() || "Player 2";
+    if (n1.toLowerCase() === n2.toLowerCase()) {
+      document.getElementById("setupError").textContent = "Give each player a different nickname.";
+      return;
+    }
+    beginGame("duo", [n1, n2]);
+  }
+
+  // Whose turn is it? Solo: always player 0. Duo: players take turns.
+  function currentPlayer() {
+    return play.mode === "duo" ? play.index % 2 : 0;
+  }
+
+  // Resets the state for the current question and starts the 20 second timer
+  function startQuestion() {
+    stopTimer();
+    play.answered = false;
+    play.picked = null;
+    play.points = 0;
+    play.timeLeft = QUESTION_TIME;
+    play.hidden = [];    // answers removed by 50:50 on this question
+    play.readyAt = Date.now() + 500;   // ignore clicks for half a second (stops accidental double-clicks)
+
+    const startedAt = Date.now();
+    timerId = setInterval(function () {
+      play.timeLeft = Math.max(0, QUESTION_TIME - (Date.now() - startedAt));
+      updateTimerDisplay();
+      if (play.timeLeft === 0) answerQuestion(-1);   // -1 means "no answer"
+    }, 100);
+  }
+
+  function stopTimer() {
+    clearInterval(timerId);
+    timerId = null;
+  }
+
+  // Stops the game without redrawing (render() is called by the caller)
+  function endPlay() {
+    stopTimer();
+    play = null;
+    if (pendingReload) reloadFromStorage();   // catch up with changes from another tab
+  }
+
+  function answerQuestion(choice) {
+    if (!play || play.answered || Date.now() < play.readyAt) return;
+    stopTimer();
+    play.answered = true;
+    play.picked = choice;
+
+    const question = getSelectedQuiz().questions[play.index];
+    if (choice === question.correct) {
+      play.points = POINTS_CORRECT + Math.round(POINTS_SPEED_BONUS * play.timeLeft / QUESTION_TIME);
+      play.scores[currentPlayer()] += play.points;
+      play.counts[currentPlayer()]++;
+    }
+    render();
+  }
+
+  function nextQuestion() {
+    play.index++;
+    if (play.index >= play.total) {
+      play.finished = true;
+      stopTimer();
+    } else {
+      startQuestion();
+    }
+    render();
+  }
+
+  // Lifelines: each player can use each one once per game
+  function useLifeline(type) {
+    if (!play || play.answered || Date.now() < play.readyAt) return;
+    const used = play.lifelines[currentPlayer()];
+    if (used[type]) return;
+
+    if (type === "fifty") {
+      // Hide 2 random wrong answers
+      const question = getSelectedQuiz().questions[play.index];
+      const wrong = [0, 1, 2, 3].filter(i => i !== question.correct);
+      wrong.sort(() => Math.random() - 0.5);
+      play.hidden = wrong.slice(0, 2);
+      used.fifty = true;
+      render();
+    } else if (type === "skip") {
+      // Skip: no points, go straight to the next question
+      used.skip = true;
+      nextQuestion();
+    }
+  }
+
+  // Only updates the timer bar and number (does not redraw everything)
+  function updateTimerDisplay() {
+    const fill = document.getElementById("timerFill");
+    const text = document.getElementById("timerText");
+    if (!fill || !text) return;
+    const seconds = Math.ceil(play.timeLeft / 1000);
+    fill.style.width = (play.timeLeft / QUESTION_TIME * 100) + "%";
+    fill.classList.toggle("low", seconds <= 5);
+    text.textContent = seconds + " seconds left";
+  }
+
+  function renderPlay(editor, quiz) {
+    const duo = play.mode === "duo";
+
+    // 2 player setup screen: choose nicknames
+    if (play.setup) {
+      editor.innerHTML =
+        "<h2>" + safe(quiz.name) + ": 2 players</h2>" +
+        '<p class="hint">Players take turns: player 1 gets question 1, player 2 gets question 2, and so on.' +
+          (quiz.questions.length % 2 === 1 ? " This quiz has an odd number of questions, so the last one is skipped to keep it fair." : "") + "</p>" +
+        '<input type="text" id="name1" maxlength="15" placeholder="Player 1 nickname">' +
+        '<input type="text" id="name2" maxlength="15" placeholder="Player 2 nickname">' +
+        '<p class="error" id="setupError"></p>' +
+        '<div class="row">' +
+          '<button id="startDuoBtn">Start game</button>' +
+          '<button class="secondary" id="exitPlayBtn">Cancel</button>' +
+        "</div>";
+      focusFirst("#name1");
+      return;
+    }
+
+    // Final results / winner screen
+    if (play.finished) {
+      let title, details;
+      if (duo) {
+        const a = play.scores[0], b = play.scores[1];
+        title = a === b ? "It’s a draw!" : "Winner: " + safe(play.names[a > b ? 0 : 1]);
+        details = play.names.map((name, i) =>
+          "<p>" + safe(name) + ": " + play.scores[i] + " points (" + play.counts[i] + " of " + (play.total / 2) + " correct)</p>"
+        ).join("");
+      } else {
+        title = play.scores[0] + " points";
+        details = "<p>You got " + play.counts[0] + " of " + play.total + " correct.</p>";
+      }
+      editor.innerHTML =
+        "<h2>" + safe(quiz.name) + ": results</h2>" +
+        '<div class="big-score">' + title + "</div>" +
+        details +
+        '<div class="row">' +
+          '<button id="playAgainBtn">Play again</button>' +
+          '<button class="secondary" id="exitPlayBtn">Back to editor</button>' +
+        "</div>";
+      focusFirst("#playAgainBtn");
+      return;
+    }
+
+    const question = quiz.questions[play.index];
+    const isLast = play.index === play.total - 1;
+    const player = currentPlayer();
+
+    // The 4 answer buttons
+    const answersHtml = question.answers.map((answer, i) => {
+      let cssClass = "pick";
+      const hidden = play.hidden.includes(i);
+      if (hidden) cssClass += " gone";
+      else if (play.answered && i === question.correct) cssClass += " right";
+      else if (play.answered && i === play.picked) cssClass += " wrong";
+      return '<button class="' + cssClass + '" data-pick="' + i + '"' + (play.answered || hidden ? " disabled" : "") + ">" +
+        "ABCD"[i] + ". " + safe(answer) + "</button>";
+    }).join("");
+
+    // Message shown after answering
+    let feedbackHtml = "";
+    if (play.answered) {
+      let message;
+      if (play.picked === question.correct) message = "Correct! +" + play.points + " points";
+      else if (play.picked === -1) message = "Time’s up! +0 points";
+      else message = "Wrong answer. +0 points";
+      if (duo) message = safe(play.names[player]) + ": " + message;
+      feedbackHtml =
+        '<p class="feedback">' + message + "</p>" +
+        '<button id="nextBtn">' + (isLast ? "See results" : "Next question") + "</button>";
+    }
+
+    // Lifeline buttons (only before answering)
+    const lives = play.lifelines[player];
+    const lifelinesHtml = play.answered ? "" :
+      '<div class="lifelines">' +
+        '<button class="secondary" data-life="fifty"' + (lives.fifty ? " disabled" : "") + ">50:50</button>" +
+        '<button class="secondary" data-life="skip"' + (lives.skip ? " disabled" : "") + ">Skip</button>" +
+      "</div>";
+
+    // Scores at the top
+    const scoreHtml = play.names.map((name, i) =>
+      "<span>" + (duo ? safe(name) : "Score") + ": " + play.scores[i] + "</span>"
+    ).join("");
+
+    editor.innerHTML =
+      '<div class="play-top">' +
+        "<span>Question " + (play.index + 1) + " of " + play.total + "</span>" +
+        '<div class="score-board">' + scoreHtml + "</div>" +
+      "</div>" +
+      (duo ? '<p class="turn">' + safe(play.names[player]) + "’s turn</p>" : "") +
+      '<div class="timer-track"><div class="timer-fill" id="timerFill"></div></div>' +
+      '<p id="timerText"></p>' +
+      '<p class="play-question">' + safe(question.text) + "</p>" +
+      lifelinesHtml +
+      answersHtml +
+      feedbackHtml +
+      '<div class="row" style="margin-top:16px"><button class="secondary" id="exitPlayBtn">Quit game</button></div>';
+
+    updateTimerDisplay();
+    // Keep keyboard focus useful after the redraw
+    focusFirst(play.answered ? "#nextBtn" : ".pick:not(:disabled)");
+  }
+
+  // ============================================================
+  // 7. CLICK HANDLING
+  // One listener for the whole page; it checks what was clicked.
+  // ============================================================
+  document.addEventListener("click", function (event) {
+    const target = event.target;
+
+    if (target.id === "playBtn") startPlay();
+    else if (target.id === "playAgainBtn") beginGame(play.mode, play.names);
+    else if (target.id === "duoBtn") openDuoSetup();
+    else if (target.id === "startDuoBtn") startDuo();
+    else if (target.id === "nextBtn") nextQuestion();
+    else if (target.id === "exitPlayBtn") { if (confirmLeaveGame()) { endPlay(); render(); } }
+    else if (target.dataset.life) useLifeline(target.dataset.life);
+    else if (target.dataset.pick !== undefined) answerQuestion(Number(target.dataset.pick));
+    else if (target.id === "createQuizBtn") createQuiz();
+    else if (target.id === "renameBtn") renameQuiz();
+    else if (target.id === "deleteQuizBtn") deleteQuiz();
+    else if (target.id === "saveQuestionBtn") saveQuestion();
+    else if (target.id === "cancelBtn") cancelEdit();
+    else if (target.dataset.quiz) selectQuiz(Number(target.dataset.quiz));
+    else if (target.dataset.edit) editQuestion(Number(target.dataset.edit));
+    else if (target.dataset.delete) deleteQuestion(Number(target.dataset.delete));
+  });
+
+  // Pressing Enter in the "new quiz name" box also creates the quiz
+  document.getElementById("newQuizName").addEventListener("keydown", function (event) {
+    if (event.key === "Enter") createQuiz();
+  });
+
+  // Remember what you type in the question form
+  document.addEventListener("input", function (event) {
+    const id = event.target.id || "";
+    if (id === "qText" || /^answer[0-3]$/.test(id) || event.target.name === "correct") saveDraft();
+  });
+
+  // Another tab saved changes: update this tab (after the game, if one is running)
+  window.addEventListener("storage", function (event) {
+    if (event.key !== STORAGE_KEY) return;
+    if (play) { pendingReload = true; return; }
+    reloadFromStorage();
+    render();
+  });
+
+  // ============================================================
+  // 8. START
+  // ============================================================
+  if (quizzes.length > 0) selectedQuizId = quizzes[0].id;
+  render();
+</script>
+</body>
+</html>
